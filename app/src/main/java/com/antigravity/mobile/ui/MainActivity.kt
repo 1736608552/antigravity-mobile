@@ -2,6 +2,7 @@ package com.antigravity.mobile.ui
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -10,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Base64
+import android.view.MotionEvent
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -130,8 +132,30 @@ class MainActivity : ComponentActivity() {
             setAcceptThirdPartyCookies(webView, true)
         }
 
-        // --- 下拉刷新组件 ---
-        swipeRefreshLayout = SwipeRefreshLayout(this).apply {
+        // --- 下拉刷新组件（仅屏幕上方 20% 区域向下滑动才触发刷新，下方 80% 区域完全放行给对话历史自由滚动） ---
+        swipeRefreshLayout = object : SwipeRefreshLayout(this) {
+            private var allowSwipeInCurrentGesture = false
+
+            override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        val h = height
+                        allowSwipeInCurrentGesture = h > 0 && ev.y <= h * 0.20f
+                    }
+                }
+                if (!allowSwipeInCurrentGesture) {
+                    return false
+                }
+                return super.onInterceptTouchEvent(ev)
+            }
+
+            override fun onTouchEvent(ev: MotionEvent): Boolean {
+                if (!allowSwipeInCurrentGesture) {
+                    return false
+                }
+                return super.onTouchEvent(ev)
+            }
+        }.apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
