@@ -1,13 +1,19 @@
 package com.antigravity.mobile.ui
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
+import android.media.MediaRecorder
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.util.Base64
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -15,6 +21,7 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -23,6 +30,8 @@ import androidx.lifecycle.lifecycleScope
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import com.antigravity.mobile.network.TokenManager
 import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.io.File
 
 // ============================================================
 // 主 Activity (WebView 封装方案)
@@ -38,6 +47,25 @@ class MainActivity : ComponentActivity() {
     private var currentToken: String = ""
 
     private var filePathCallback: android.webkit.ValueCallback<Array<Uri>?>? = null
+    private val recorderLock = Any()
+    private var nativeMediaRecorder: MediaRecorder? = null
+    private var nativeAudioFile: File? = null
+    private var nativeRecordStartMs: Long = 0L
+    private var pendingAudioPermJsCallbackId: String? = null
+    private var pendingWebPermissionRequest: PermissionRequest? = null
+
+    private val audioPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        pendingWebPermissionRequest?.let { req ->
+            if (granted) req.grant(req.resources) else req.deny()
+            pendingWebPermissionRequest = null
+        }
+        pendingAudioPermJsCallbackId?.let { cbId ->
+            pendingAudioPermJsCallbackId = null
+            dispatchAudioPermToJs(cbId, granted)
+        }
+    }
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.GetMultipleContents()
@@ -171,6 +199,121 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+
+                @JavascriptInterface
+                fun requestAudioPermission(callbackId: String) {
+                    runOnUiThread {
+                        val granted = ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.RECORD_AUDIO
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (granted) {
+                            dispatchAudioPermToJs(callbackId, true)
+                        } else {
+                            pendingAudioPermJsCallbackId?.let { oldId ->
+                                dispatchAudioPermToJs(oldId, false)
+                            }
+                            pendingAudioPermJsCallbackId = callbackId
+                            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    }
+                }
+
+                @JavascriptInterface
+                fun startNativeAudioRecord(): String {
+                    return synchronized(recorderLock) {
+                        val granted = ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.RECORD_AUDIO
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (!granted) {
+                            return@synchronized "请先允许麦克风权限"
+                        }
+                        releaseNativeRecorderLocked(deleteFile = true)
+                        try {
+                            val outFile = File(cacheDir, "agy_voice_${System.currentTimeMillis()}.m4a")
+                            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                MediaRecorder(this@MainActivity)
+                            } else {
+                                @Suppress("DEPRECATION")
+                                MediaRecorder()
+                            }
+                            recorder.apply {
+                                setAudioSource(MediaRecorder.AudioSource.MIC)
+                                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                                setAudioSamplingRate(16000)
+                                setAudioEncodingBitRate(64000)
+                                setAudioChannels(1)
+                                setOutputFile(outFile.absolutePath)
+                                prepare()
+                                start()
+                            }
+                            nativeMediaRecorder = recorder
+                            nativeAudioFile = outFile
+                            nativeRecordStartMs = System.currentTimeMillis()
+                            ""
+                        } catch (e: Exception) {
+                            releaseNativeRecorderLocked(deleteFile = true)
+                            e.message ?: "启动录音失败"
+                        }
+                    }
+                }
+
+                @JavascriptInterface
+                fun stopNativeAudioRecord(callbackId: String) {
+                    Thread {
+                        var base64Data = ""
+                        var errorMsg = ""
+                        synchronized(recorderLock) {
+                            val recorder = nativeMediaRecorder
+                            val file = nativeAudioFile
+                            val elapsedMs = System.currentTimeMillis() - nativeRecordStartMs
+                            nativeMediaRecorder = null
+                            nativeAudioFile = null
+                            nativeRecordStartMs = 0L
+
+                            if (recorder == null || file == null) {
+                                errorMsg = "当前未在录音"
+                            } else {
+                                try {
+                                    recorder.stop()
+                                } catch (e: Exception) {
+                                    errorMsg = if (elapsedMs < 400) "录音时间太短" else (e.message ?: "停止录音失败")
+                                } finally {
+                                    try { recorder.release() } catch (_: Exception) {}
+                                }
+
+                                if (errorMsg.isEmpty()) {
+                                    try {
+                                        val bytes = file.readBytes()
+                                        if (bytes.size < 800) {
+                                            errorMsg = "录音时间太短"
+                                        } else {
+                                            base64Data = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                                        }
+                                    } catch (e: Exception) {
+                                        errorMsg = e.message ?: "读取录音数据失败"
+                                    }
+                                }
+                                try { if (file.exists()) file.delete() } catch (_: Exception) {}
+                            }
+                        }
+                        runOnUiThread {
+                            if (::webView.isInitialized) {
+                                val js = "window.__agyNativeAudioStop && window.__agyNativeAudioStop(${JSONObject.quote(callbackId)}, ${JSONObject.quote(base64Data)}, 'audio/mp4', ${JSONObject.quote(errorMsg)});"
+                                webView.evaluateJavascript(js, null)
+                            }
+                        }
+                    }.start()
+                }
+
+                @JavascriptInterface
+                fun cancelNativeAudioRecord() {
+                    synchronized(recorderLock) {
+                        releaseNativeRecorderLocked(deleteFile = true)
+                    }
+                }
             },
             "AndroidBridge"
         )
@@ -268,6 +411,9 @@ class MainActivity : ComponentActivity() {
                     """.trimIndent(),
                     null
                 )
+
+                // 为 HTTP（非安全上下文）页面注入原生录音桥接，确保网页麦克风按钮直接可用
+                injectNativeVoicePolyfill(view)
             }
 
             override fun onReceivedSslError(
@@ -308,6 +454,28 @@ class MainActivity : ComponentActivity() {
                 this@MainActivity.filePathCallback = filePathCallback
                 fileChooserLauncher.launch("*/*")
                 return true
+            }
+
+            override fun onPermissionRequest(request: PermissionRequest?) {
+                if (request == null) return
+                runOnUiThread {
+                    val resources = request.resources ?: emptyArray()
+                    if (resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) {
+                        val granted = ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.RECORD_AUDIO
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (granted) {
+                            request.grant(resources)
+                        } else {
+                            pendingWebPermissionRequest?.deny()
+                            pendingWebPermissionRequest = request
+                            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    } else {
+                        request.grant(resources)
+                    }
+                }
             }
         }
 
@@ -401,7 +569,186 @@ class MainActivity : ComponentActivity() {
         if (::webView.isInitialized) webView.onResume()
     }
 
+    private fun dispatchAudioPermToJs(callbackId: String, granted: Boolean) {
+        runOnUiThread {
+            if (::webView.isInitialized) {
+                val js = "window.__agyNativeAudioPerm && window.__agyNativeAudioPerm(${JSONObject.quote(callbackId)}, $granted);"
+                webView.evaluateJavascript(js, null)
+            }
+        }
+    }
+
+    private fun releaseNativeRecorderLocked(deleteFile: Boolean) {
+        nativeMediaRecorder?.let { rec ->
+            try { rec.stop() } catch (_: Exception) {}
+            try { rec.release() } catch (_: Exception) {}
+        }
+        nativeMediaRecorder = null
+        nativeRecordStartMs = 0L
+        if (deleteFile) {
+            nativeAudioFile?.let { f ->
+                try { if (f.exists()) f.delete() } catch (_: Exception) {}
+            }
+            nativeAudioFile = null
+        }
+    }
+
+    private fun injectNativeVoicePolyfill(view: WebView) {
+        val script = """
+            (function() {
+                if (window.__agyNativeVoiceInstalled || !window.AndroidBridge) return;
+                var isSecure = (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1');
+                if (isSecure && navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function' && typeof window.MediaRecorder !== 'undefined') {
+                    return;
+                }
+                window.__agyNativeVoiceInstalled = true;
+
+                var seq = 0;
+                var permCallbacks = {};
+                var stopCallbacks = {};
+
+                window.__agyNativeAudioPerm = function(cbId, granted) {
+                    var cb = permCallbacks[cbId];
+                    delete permCallbacks[cbId];
+                    if (cb) cb(!!granted);
+                };
+
+                window.__agyNativeAudioStop = function(cbId, b64, mimeType, err) {
+                    var cb = stopCallbacks[cbId];
+                    delete stopCallbacks[cbId];
+                    if (cb) cb(b64 || '', mimeType || 'audio/mp4', err || '');
+                };
+
+                function nativeGetUserMedia(constraints) {
+                    return new Promise(function(resolve, reject) {
+                        var cbId = 'perm_' + (++seq) + '_' + Date.now();
+                        permCallbacks[cbId] = function(granted) {
+                            if (!granted) {
+                                var e = new Error('请先允许麦克风权限');
+                                e.name = 'NotAllowedError';
+                                reject(e);
+                                return;
+                            }
+                            var fakeTrack = {
+                                kind: 'audio',
+                                enabled: true,
+                                readyState: 'live',
+                                stop: function() {
+                                    try { window.AndroidBridge.cancelNativeAudioRecord(); } catch (_) {}
+                                }
+                            };
+                            resolve({
+                                getTracks: function() { return [fakeTrack]; },
+                                getAudioTracks: function() { return [fakeTrack]; },
+                                getVideoTracks: function() { return []; }
+                            });
+                        };
+                        try {
+                            window.AndroidBridge.requestAudioPermission(cbId);
+                        } catch (err) {
+                            delete permCallbacks[cbId];
+                            reject(err);
+                        }
+                    });
+                }
+
+                var md = navigator.mediaDevices || {};
+                if (!navigator.mediaDevices) {
+                    try {
+                        Object.defineProperty(navigator, 'mediaDevices', {
+                            configurable: true,
+                            writable: true,
+                            value: md
+                        });
+                    } catch (_) {
+                        try { navigator.mediaDevices = md; } catch (_) {}
+                    }
+                }
+                try {
+                    Object.defineProperty(md, 'getUserMedia', {
+                        configurable: true,
+                        writable: true,
+                        value: nativeGetUserMedia
+                    });
+                } catch (_) {
+                    md.getUserMedia = nativeGetUserMedia;
+                }
+
+                function NativeMediaRecorder(stream, opts) {
+                    this.stream = stream;
+                    this.mimeType = (opts && opts.mimeType) || 'audio/mp4';
+                    this.state = 'inactive';
+                    this.ondataavailable = null;
+                    this.onstop = null;
+                    this.onerror = null;
+                }
+
+                NativeMediaRecorder.isTypeSupported = function(mime) {
+                    return mime === 'audio/mp4' || mime === 'audio/mp4;codecs=mp4a.40.2';
+                };
+
+                NativeMediaRecorder.prototype.start = function() {
+                    if (this.state !== 'inactive') return;
+                    var err = window.AndroidBridge.startNativeAudioRecord();
+                    if (err) {
+                        this.state = 'inactive';
+                        throw new Error(err);
+                    }
+                    this.state = 'recording';
+                };
+
+                NativeMediaRecorder.prototype.stop = function() {
+                    if (this.state === 'inactive') return;
+                    this.state = 'inactive';
+                    var self = this;
+                    var cbId = 'rec_' + (++seq) + '_' + Date.now();
+                    stopCallbacks[cbId] = function(b64, mimeType, err) {
+                        if (err || !b64) {
+                            try {
+                                if (typeof self.ondataavailable === 'function') {
+                                    self.ondataavailable({ data: new Blob([], { type: self.mimeType }) });
+                                }
+                                if (typeof self.onstop === 'function') {
+                                    self.onstop();
+                                }
+                            } catch (_) {}
+                            return;
+                        }
+                        try {
+                            var bin = atob(b64);
+                            var len = bin.length;
+                            var bytes = new Uint8Array(len);
+                            for (var i = 0; i < len; i++) {
+                                bytes[i] = bin.charCodeAt(i);
+                            }
+                            var blob = new Blob([bytes], { type: mimeType || self.mimeType || 'audio/mp4' });
+                            if (typeof self.ondataavailable === 'function') {
+                                self.ondataavailable({ data: blob });
+                            }
+                            if (typeof self.onstop === 'function') {
+                                self.onstop();
+                            }
+                        } catch (decodeErr) {
+                            if (typeof self.onerror === 'function') self.onerror(decodeErr);
+                            if (typeof self.onstop === 'function') self.onstop();
+                        }
+                    };
+                    window.AndroidBridge.stopNativeAudioRecord(cbId);
+                };
+
+                window.MediaRecorder = NativeMediaRecorder;
+            })();
+        """.trimIndent()
+        view.evaluateJavascript(script, null)
+    }
+
     override fun onDestroy() {
+        synchronized(recorderLock) {
+            releaseNativeRecorderLocked(deleteFile = true)
+        }
+        pendingWebPermissionRequest?.deny()
+        pendingWebPermissionRequest = null
+        pendingAudioPermJsCallbackId = null
         if (::webView.isInitialized) {
             (webView.parent as? ViewGroup)?.removeView(webView)
             webView.destroy()
