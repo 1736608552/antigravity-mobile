@@ -24,12 +24,11 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install SDK Components
+      - name: Install Android SDK Components
         run: |
-          yes | sdkmanager --install "platforms;android-34" "build-tools;34.0.0" >/dev/null 2>&1 || true
+          SDK_MANAGER="$(command -v sdkmanager || ls /usr/local/lib/android/sdk/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -n1)"
+          yes | "$SDK_MANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDK_MANAGER" --install "platforms;android-34" "build-tools;34.0.0"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v3
@@ -76,7 +75,8 @@ jobs:
             Google Antigravity Android 客户端移动端版本发布。
 
             ### 📱 功能特性
-            - **Google Antigravity 全新品牌**：反重力能量环图标与主题。
+            - **Google Antigravity 官方图标**：替换全新高清渐变官方图标与自适应桌面圆角适配。
+            - **HTTP 原生语音输入**：内置 Android 原生录音桥接，无需 HTTPS 即可直接点击网页语音按钮对话。
             - **默认连接服务**：默认直连 `http://fn0.xx.kg:3100`。
             - **原生下拉刷新 (Pull-to-Refresh)**：优化手势滑动与页面即时刷新。
             - **深色模式与沉浸式状态栏**：适配手机系统栏与防闪黑优化。
