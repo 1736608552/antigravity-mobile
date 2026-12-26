@@ -10,6 +10,9 @@ import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.util.Base64
 import android.view.MotionEvent
 import android.view.ViewGroup
@@ -33,6 +36,7 @@ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import com.antigravity.mobile.network.TokenManager
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import org.json.JSONObject
 import java.io.File
 
 // ============================================================
@@ -49,6 +53,9 @@ class MainActivity : ComponentActivity() {
     private var currentToken: String = ""
 
     private var filePathCallback: android.webkit.ValueCallback<Array<Uri>?>? = null
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var nativeVoiceAvailable: Boolean = false
+    private var pendingNativeVoiceLang: String? = null
     private val recorderLock = Any()
     private var nativeMediaRecorder: MediaRecorder? = null
     private var nativeAudioFile: File? = null
@@ -67,6 +74,14 @@ class MainActivity : ComponentActivity() {
             pendingAudioPermJsCallbackId = null
             dispatchAudioPermToJs(cbId, granted)
         }
+        pendingNativeVoiceLang?.let { lang ->
+            pendingNativeVoiceLang = null
+            if (granted) {
+                beginNativeVoiceRecognition(lang)
+            } else {
+                emitVoiceError("not-allowed")
+            }
+        }
     }
 
     private val fileChooserLauncher = registerForActivityResult(
@@ -79,6 +94,7 @@ class MainActivity : ComponentActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        nativeVoiceAvailable = SpeechRecognizer.isRecognitionAvailable(this)
 
         // 开启 edge-to-edge 布局，由 WindowInsets 统一控制 Padding 避免挡住任务栏和输入框
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -204,6 +220,48 @@ class MainActivity : ComponentActivity() {
 
                 @JavascriptInterface
                 fun getServerUrl(): String = baseUrl
+
+                @JavascriptInterface
+                fun hasNativeVoice(): Boolean = nativeVoiceAvailable
+
+                @JavascriptInterface
+                fun startNativeVoice(lang: String?) {
+                    val resolvedLang = lang?.trim().takeUnless { it.isNullOrEmpty() } ?: "zh-CN"
+                    runOnUiThread {
+                        if (!SpeechRecognizer.isRecognitionAvailable(this@MainActivity)) {
+                            emitVoiceError("service-not-allowed")
+                            return@runOnUiThread
+                        }
+                        val hasPerm = ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.RECORD_AUDIO
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (!hasPerm) {
+                            pendingNativeVoiceLang = resolvedLang
+                            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            return@runOnUiThread
+                        }
+                        beginNativeVoiceRecognition(resolvedLang)
+                    }
+                }
+
+                @JavascriptInterface
+                fun stopNativeVoice() {
+                    runOnUiThread {
+                        try {
+                            speechRecognizer?.stopListening()
+                        } catch (_: Exception) {
+                            emitVoiceEnd()
+                        }
+                    }
+                }
+
+                @JavascriptInterface
+                fun cancelNativeVoice() {
+                    runOnUiThread {
+                        destroySpeechRecognizer()
+                    }
+                }
 
                 @JavascriptInterface
                 fun setSystemBarColor(color: String) {
@@ -583,8 +641,116 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun emitVoiceResult(text: String, isFinal: Boolean) {
+        if (!::webView.isInitialized) return
+        val quoted = JSONObject.quote(text)
+        webView.post {
+            webView.evaluateJavascript(
+                "window.__onNativeVoiceResult && window.__onNativeVoiceResult($quoted, $isFinal);",
+                null
+            )
+        }
+    }
+
+    private fun emitVoiceError(code: String) {
+        if (!::webView.isInitialized) return
+        val quoted = JSONObject.quote(code)
+        webView.post {
+            webView.evaluateJavascript(
+                "window.__onNativeVoiceError && window.__onNativeVoiceError($quoted);",
+                null
+            )
+        }
+    }
+
+    private fun emitVoiceEnd() {
+        if (!::webView.isInitialized) return
+        webView.post {
+            webView.evaluateJavascript(
+                "window.__onNativeVoiceEnd && window.__onNativeVoiceEnd();",
+                null
+            )
+        }
+    }
+
+    private fun destroySpeechRecognizer() {
+        try {
+            speechRecognizer?.cancel()
+            speechRecognizer?.destroy()
+        } catch (_: Exception) {
+        } finally {
+            speechRecognizer = null
+        }
+    }
+
+    private fun beginNativeVoiceRecognition(lang: String) {
+        destroySpeechRecognizer()
+        val recognizer = SpeechRecognizer.createSpeechRecognizer(this)
+        speechRecognizer = recognizer
+        recognizer.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+
+            override fun onError(error: Int) {
+                val code = when (error) {
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "not-allowed"
+                    SpeechRecognizer.ERROR_AUDIO -> "audio-capture"
+                    SpeechRecognizer.ERROR_NO_MATCH,
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "no-speech"
+                    SpeechRecognizer.ERROR_NETWORK,
+                    SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "network"
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "busy"
+                    else -> "native-$error"
+                }
+                emitVoiceError(code)
+                destroySpeechRecognizer()
+            }
+
+            override fun onResults(results: Bundle?) {
+                val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()
+                    ?.trim()
+                    .orEmpty()
+                if (text.isNotEmpty()) {
+                    emitVoiceResult(text, true)
+                }
+                emitVoiceEnd()
+                destroySpeechRecognizer()
+            }
+
+            override fun onPartialResults(partialResults: Bundle?) {
+                val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()
+                    ?.trim()
+                    .orEmpty()
+                if (text.isNotEmpty()) {
+                    emitVoiceResult(text, false)
+                }
+            }
+
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        }
+        try {
+            recognizer.startListening(intent)
+        } catch (_: Exception) {
+            emitVoiceError("audio-capture")
+            destroySpeechRecognizer()
+        }
+    }
+
     override fun onPause() {
         super.onPause()
+        destroySpeechRecognizer()
         if (::webView.isInitialized) webView.onPause()
     }
 
@@ -767,6 +933,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        destroySpeechRecognizer()
+        pendingNativeVoiceLang = null
         synchronized(recorderLock) {
             releaseNativeRecorderLocked(deleteFile = true)
         }
