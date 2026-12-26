@@ -55,6 +55,25 @@ class MainActivity : ComponentActivity() {
     private var speechRecognizer: SpeechRecognizer? = null
     private var nativeVoiceAvailable: Boolean = false
     private var pendingNativeVoiceLang: String? = null
+    private var speechDialogFallbackUsed: Boolean = false
+
+    private val speechIntentLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK) {
+            val text = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+                .orEmpty()
+            if (text.isNotEmpty()) {
+                emitVoiceResult(text, true)
+            }
+            emitVoiceEnd()
+        } else {
+            emitVoiceError("aborted")
+        }
+    }
     private val recorderLock = Any()
     private var nativeMediaRecorder: MediaRecorder? = null
     private var nativeAudioFile: File? = null
@@ -226,6 +245,7 @@ class MainActivity : ComponentActivity() {
                 @JavascriptInterface
                 fun startNativeVoice(lang: String?) {
                     val resolvedLang = lang?.trim().takeUnless { it.isNullOrEmpty() } ?: "zh-CN"
+                    speechDialogFallbackUsed = false
                     runOnUiThread {
                         if (!SpeechRecognizer.isRecognitionAvailable(this@MainActivity)) {
                             emitVoiceError("service-not-allowed")
@@ -682,6 +702,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun launchSystemVoiceDialog(lang: String) {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "请说话…")
+        }
+        try {
+            speechIntentLauncher.launch(intent)
+        } catch (_: Exception) {
+            emitVoiceError("recognition-service-denied")
+        }
+    }
+
     private fun beginNativeVoiceRecognition(lang: String) {
         destroySpeechRecognizer()
         val recognizer = SpeechRecognizer.createSpeechRecognizer(this)
@@ -694,8 +730,23 @@ class MainActivity : ComponentActivity() {
             override fun onEndOfSpeech() {}
 
             override fun onError(error: Int) {
+                if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                    val appHasMic = ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        Manifest.permission.RECORD_AUDIO
+                    ) == PackageManager.PERMISSION_GRANTED
+                    destroySpeechRecognizer()
+                    if (appHasMic && !speechDialogFallbackUsed) {
+                        // HyperOS/MIUI/Android 11+ may deny delegated SpeechRecognizer even when
+                        // the app holds RECORD_AUDIO; fall back to the foreground system voice UI.
+                        speechDialogFallbackUsed = true
+                        launchSystemVoiceDialog(lang)
+                        return
+                    }
+                    emitVoiceError(if (appHasMic) "recognition-service-denied" else "not-allowed")
+                    return
+                }
                 val code = when (error) {
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "not-allowed"
                     SpeechRecognizer.ERROR_AUDIO -> "audio-capture"
                     SpeechRecognizer.ERROR_NO_MATCH,
                     SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "no-speech"
@@ -736,6 +787,7 @@ class MainActivity : ComponentActivity() {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         }
