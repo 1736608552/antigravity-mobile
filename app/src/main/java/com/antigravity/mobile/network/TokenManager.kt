@@ -77,6 +77,11 @@ class TokenManager(private val context: Context) {
     suspend fun getServerUrl(): String? = context.authDataStore.data.first()[KEY_SERVER_URL] ?: DEFAULT_SERVER_URL
 
     /**
+     * 读取用户显式保存过的服务器 URL（未配置时返回 null，不回退到默认地址）。
+     */
+    suspend fun getSavedServerUrl(): String? = context.authDataStore.data.first()[KEY_SERVER_URL]
+
+    /**
      * 同步读取当前登录用户名。
      *
      * @return 用户名，未登录时返回 null

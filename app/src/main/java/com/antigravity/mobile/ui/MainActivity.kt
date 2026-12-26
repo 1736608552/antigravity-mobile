@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
@@ -13,7 +14,11 @@ import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.text.InputType
+import android.text.TextUtils
 import android.util.Base64
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -23,7 +28,13 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -50,6 +61,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var rootContainer: FrameLayout
     private val tokenManager by lazy { TokenManager(applicationContext) }
     private var currentToken: String = ""
+    private var currentServerUrl: String = TokenManager.DEFAULT_SERVER_URL
+    private var showingConfigScreen: Boolean = false
+    private var configCanCancel: Boolean = false
 
     private var filePathCallback: android.webkit.ValueCallback<Array<Uri>?>? = null
     private var speechRecognizer: SpeechRecognizer? = null
@@ -116,21 +130,225 @@ class MainActivity : ComponentActivity() {
 
         // 开启 edge-to-edge 布局，由 WindowInsets 统一控制 Padding 避免挡住任务栏和输入框
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = Color.parseColor("#181A1F")
+        window.navigationBarColor = Color.parseColor("#181A1F")
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
 
-        val targetUrl = "http://fn0.xx.kg:3100"
-        showWebView(targetUrl)
-
-        // 异步加载 Token 并注入 Cookie，绝不在主线程阻塞 UI 渲染
+        // 异步读取已保存的服务器地址和 Token，首次使用无保存记录时展示地址配置页
         lifecycleScope.launch {
             currentToken = tokenManager.getToken() ?: ""
-            if (currentToken.isNotBlank()) {
-                CookieManager.getInstance().setCookie(targetUrl, "agy_auth_token=$currentToken; path=/; max-age=2592000")
+            val savedUrl = tokenManager.getSavedServerUrl()?.trim().orEmpty()
+            if (savedUrl.isEmpty()) {
+                showServerConfigScreen(
+                    initialUrl = TokenManager.DEFAULT_SERVER_URL,
+                    allowCancel = false
+                )
+            } else {
+                showWebView(tokenManager.normalizeUrl(savedUrl))
             }
         }
     }
 
+    private fun dp(value: Int): Int {
+        return TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            value.toFloat(),
+            resources.displayMetrics
+        ).toInt()
+    }
+
+    private fun roundedBg(colorHex: String, radiusDp: Int, strokeColorHex: String? = null): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(radiusDp).toFloat()
+            setColor(Color.parseColor(colorHex))
+            if (strokeColorHex != null) {
+                setStroke(dp(1), Color.parseColor(strokeColorHex))
+            }
+        }
+    }
+
+    private fun destroyCurrentWebView() {
+        if (::webView.isInitialized) {
+            (webView.parent as? ViewGroup)?.removeView(webView)
+            webView.destroy()
+        }
+    }
+
+    private fun showServerConfigScreen(initialUrl: String, allowCancel: Boolean) {
+        showingConfigScreen = true
+        configCanCancel = allowCancel
+        destroySpeechRecognizer()
+        destroyCurrentWebView()
+        window.statusBarColor = Color.parseColor("#181A1F")
+        window.navigationBarColor = Color.parseColor("#181A1F")
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+        val previousUrl = currentServerUrl
+
+        val scrollView = ScrollView(this).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(Color.parseColor("#181A1F"))
+            isFillViewport = true
+        }
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(24), dp(32), dp(24), dp(32))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val titleView = TextView(this).apply {
+            text = "Google Antigravity"
+            setTextColor(Color.parseColor("#3186FF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            gravity = Gravity.CENTER
+        }
+
+        val subtitleView = TextView(this).apply {
+            text = if (allowCancel) {
+                "修改服务器访问地址（支持 DDNS 域名、局域网 IP 或公网 IPv6）"
+            } else {
+                "首次使用请确认或输入服务器访问地址（支持 DDNS 域名、局域网 IP 或公网 IPv6）"
+            }
+            setTextColor(Color.parseColor("#B0B7C3"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10), 0, dp(28))
+        }
+
+        val labelView = TextView(this).apply {
+            text = "服务器地址"
+            setTextColor(Color.parseColor("#E0E4EC"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setPadding(dp(2), 0, 0, dp(8))
+        }
+
+        val urlInput = EditText(this).apply {
+            setText(initialUrl)
+            hint = TokenManager.DEFAULT_SERVER_URL
+            setHintTextColor(Color.parseColor("#6B7280"))
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            isSingleLine = true
+            background = roundedBg("#232730", 12, "#38404F")
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            setSelection(text.length)
+        }
+
+        val connectButton = Button(this).apply {
+            text = "保存并连接"
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            background = roundedBg("#3186FF", 12)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(50)
+            ).apply {
+                topMargin = dp(18)
+            }
+            setOnClickListener {
+                val normalized = tokenManager.normalizeUrl(urlInput.text.toString())
+                if (normalized.isEmpty()) {
+                    Toast.makeText(this@MainActivity, "请输入服务器地址", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                lifecycleScope.launch {
+                    tokenManager.saveServerUrl(normalized)
+                    showWebView(normalized)
+                }
+            }
+        }
+
+        val defaultButton = Button(this).apply {
+            text = "填入默认地址 (${TokenManager.DEFAULT_SERVER_URL})"
+            isAllCaps = false
+            setTextColor(Color.parseColor("#C7D2FE"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            background = roundedBg("#232730", 12, "#38404F")
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(44)
+            ).apply {
+                topMargin = dp(12)
+            }
+            setOnClickListener {
+                urlInput.setText(TokenManager.DEFAULT_SERVER_URL)
+                urlInput.setSelection(urlInput.text.length)
+            }
+        }
+
+        container.addView(titleView)
+        container.addView(subtitleView)
+        container.addView(labelView)
+        container.addView(urlInput)
+        container.addView(connectButton)
+        container.addView(defaultButton)
+
+        if (allowCancel) {
+            val cancelButton = Button(this).apply {
+                text = "取消并返回"
+                isAllCaps = false
+                setTextColor(Color.parseColor("#9CA3AF"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                background = roundedBg("#181A1F", 12, "#2D3340")
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    dp(44)
+                ).apply {
+                    topMargin = dp(12)
+                }
+                setOnClickListener {
+                    showWebView(previousUrl)
+                }
+            }
+            container.addView(cancelButton)
+        }
+
+        val tipView = TextView(this).apply {
+            text = "示例：http://192.168.1.196:3200 或 http://fn0.xx.kg:3100\n后续如需切换，可在连接异常页点击“修改服务器地址”。"
+            setTextColor(Color.parseColor("#6B7280"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(24), 0, 0)
+        }
+        container.addView(tipView)
+
+        scrollView.addView(container)
+
+        ViewCompat.setOnApplyWindowInsetsListener(scrollView) { v, insets ->
+            val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            val bottomPadding = if (ime.bottom > 0) ime.bottom else systemBars.bottom
+            v.setPadding(systemBars.left, systemBars.top, systemBars.right, bottomPadding)
+            insets
+        }
+
+        setContentView(scrollView)
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun showWebView(baseUrl: String) {
+        showingConfigScreen = false
+        configCanCancel = false
+        currentServerUrl = baseUrl
+        destroyCurrentWebView()
+
         webView = WebView(this).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -164,6 +382,9 @@ class MainActivity : ComponentActivity() {
         CookieManager.getInstance().apply {
             setAcceptCookie(true)
             setAcceptThirdPartyCookies(webView, true)
+            if (currentToken.isNotBlank()) {
+                setCookie(baseUrl, "agy_auth_token=$currentToken; path=/; max-age=2592000")
+            }
         }
 
         // --- 下拉刷新组件（仅屏幕上方 20% 区域向下滑动才触发刷新，下方 80% 区域完全放行给对话历史自由滚动） ---
@@ -237,7 +458,26 @@ class MainActivity : ComponentActivity() {
                 }
 
                 @JavascriptInterface
-                fun getServerUrl(): String = baseUrl
+                fun getServerUrl(): String = currentServerUrl
+
+                @JavascriptInterface
+                fun reloadServer() {
+                    runOnUiThread {
+                        if (::webView.isInitialized) {
+                            webView.loadUrl(currentServerUrl)
+                        }
+                    }
+                }
+
+                @JavascriptInterface
+                fun openServerSettings() {
+                    runOnUiThread {
+                        showServerConfigScreen(
+                            initialUrl = currentServerUrl,
+                            allowCancel = true
+                        )
+                    }
+                }
 
                 @JavascriptInterface
                 fun hasNativeVoice(): Boolean = nativeVoiceAvailable
@@ -285,6 +525,7 @@ class MainActivity : ComponentActivity() {
                 @JavascriptInterface
                 fun setSystemBarColor(color: String) {
                     runOnUiThread {
+                        if (showingConfigScreen) return@runOnUiThread
                         try {
                             val parsed = parseWebColor(color)
                             rootContainer.setBackgroundColor(parsed)
@@ -535,7 +776,7 @@ class MainActivity : ComponentActivity() {
                     swipeRefreshLayout.isRefreshing = false
                 }
                 if (request.isForMainFrame) {
-                    showErrorPage(baseUrl)
+                    showErrorPage(currentServerUrl)
                 }
             }
         }
@@ -635,6 +876,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showErrorPage(baseUrl: String) {
+        val safeUrl = TextUtils.htmlEncode(baseUrl)
         val html = """
             <!DOCTYPE html>
             <html><head><meta name="viewport" content="width=device-width, initial-scale=1.0"/></head>
@@ -643,17 +885,24 @@ class MainActivity : ComponentActivity() {
             height:100vh;margin:0;padding:20px;text-align:center;box-sizing:border-box;">
             <h2 style="color:#3186FF;margin-bottom:8px;">连接异常</h2>
             <p style="color:#aaa;margin-bottom:6px;">无法连接到后端服务器</p>
-            <p style="color:#666;font-size:13px;word-break:break-all;">$baseUrl</p>
-            <button onclick="window.location.href='$baseUrl'" style="margin-top:24px;padding:12px 32px;
-            background:#3186FF;color:white;border:none;border-radius:8px;font-size:15px;
-            cursor:pointer;font-weight:600;">重新加载</button>
+            <p style="color:#666;font-size:13px;word-break:break-all;">$safeUrl</p>
+            <div style="display:flex;gap:12px;flex-wrap:wrap;justify-content:center;margin-top:24px;">
+                <button onclick="window.AndroidBridge && window.AndroidBridge.reloadServer()" style="padding:12px 24px;
+                background:#3186FF;color:white;border:none;border-radius:8px;font-size:15px;
+                cursor:pointer;font-weight:600;">重新加载</button>
+                <button onclick="window.AndroidBridge && window.AndroidBridge.openServerSettings()" style="padding:12px 24px;
+                background:#2A2F3A;color:#e0e0e0;border:1px solid #3D4554;border-radius:8px;font-size:15px;
+                cursor:pointer;font-weight:600;">修改服务器地址</button>
+            </div>
             </body></html>
         """.trimIndent()
         webView.loadDataWithBaseURL(baseUrl, html, "text/html", "UTF-8", null)
     }
 
     override fun onBackPressed() {
-        if (::webView.isInitialized && webView.canGoBack()) {
+        if (showingConfigScreen && configCanCancel) {
+            showWebView(currentServerUrl)
+        } else if (!showingConfigScreen && ::webView.isInitialized && webView.canGoBack()) {
             webView.goBack()
         } else {
             super.onBackPressed()
@@ -802,12 +1051,12 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         super.onPause()
         destroySpeechRecognizer()
-        if (::webView.isInitialized) webView.onPause()
+        if (!showingConfigScreen && ::webView.isInitialized) webView.onPause()
     }
 
     override fun onResume() {
         super.onResume()
-        if (::webView.isInitialized) webView.onResume()
+        if (!showingConfigScreen && ::webView.isInitialized) webView.onResume()
     }
 
     private fun dispatchAudioPermToJs(callbackId: String, granted: Boolean) {
@@ -992,10 +1241,7 @@ class MainActivity : ComponentActivity() {
         pendingWebPermissionRequest?.deny()
         pendingWebPermissionRequest = null
         pendingAudioPermJsCallbackId = null
-        if (::webView.isInitialized) {
-            (webView.parent as? ViewGroup)?.removeView(webView)
-            webView.destroy()
-        }
+        destroyCurrentWebView()
         super.onDestroy()
     }
 }

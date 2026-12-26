@@ -112,11 +112,12 @@ class LoginActivity : ComponentActivity() {
                         // 从 Cookie / localStorage / URL 提取 token
                         var token = null;
                         var cookies = document.cookie;
-                        var m = cookies.match(/(?:token|jwt_token|accessToken)=([^;]+)/);
+                        var m = cookies.match(/(?:agy_auth_token|token|jwt_token|accessToken)=([^;]+)/);
                         if (m) token = m[1];
                         if (!token) {
                             try {
-                                token = localStorage.getItem('token')
+                                token = localStorage.getItem('agy-auth-token')
+                                    || localStorage.getItem('token')
                                     || localStorage.getItem('accessToken')
                                     || localStorage.getItem('jwt_token');
                             } catch(e) {}
@@ -140,11 +141,14 @@ class LoginActivity : ComponentActivity() {
                                 form.dataset.androidHooked = '1';
                                 form.addEventListener('submit', function() {
                                     setTimeout(function() {
-                                        var t = document.cookie.match(/(?:token|jwt_token|accessToken)=([^;]+)/);
+                                        var tm = document.cookie.match(/(?:agy_auth_token|token|jwt_token|accessToken)=([^;]+)/);
+                                        var t = tm ? tm[1] : null;
                                         if (!t) {
                                             try {
-                                                t = localStorage.getItem('token')
-                                                    || localStorage.getItem('accessToken');
+                                                t = localStorage.getItem('agy-auth-token')
+                                                    || localStorage.getItem('token')
+                                                    || localStorage.getItem('accessToken')
+                                                    || localStorage.getItem('jwt_token');
                                             } catch(e) {}
                                         }
                                         if (t && t.length > 10) {
@@ -180,6 +184,11 @@ private fun LoginScreen(
 ) {
     var serverUrl by remember { mutableStateOf(initialServerUrl) }
     var isLoading by remember { mutableStateOf(false) }
+    LaunchedEffect(initialServerUrl) {
+        if (serverUrl.isBlank() && initialServerUrl.isNotBlank()) {
+            serverUrl = initialServerUrl
+        }
+    }
 
     Column(
         modifier = Modifier
