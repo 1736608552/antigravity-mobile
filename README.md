@@ -30,8 +30,7 @@ cd antigravity-mobile
 ```
 
 ### Configuration
-
-默认直接连接到 `http://fn0.xx.kg:3100`，也可在登录页随时输入/切换其它 Antigravity 部署节点。
+在登录页随时输入/切换其它 Antigravity 部署节点。
 npm install -g @cloudcli-ai/cloudcli
 cloudcli
 ```
