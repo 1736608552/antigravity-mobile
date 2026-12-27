@@ -1,6 +1,6 @@
 # Google Antigravity Mobile
 
-An Android client for [Google Antigravity WebUI](http://fn0.xx.kg:3100).
+An Android client for [Google Antigravity WebUI]
 
 Connect to your self-hosted Google Antigravity server directly from your Android device.
 
