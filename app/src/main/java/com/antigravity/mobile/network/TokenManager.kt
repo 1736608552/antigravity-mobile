@@ -27,7 +27,7 @@ import kotlinx.coroutines.flow.map
 class TokenManager(private val context: Context) {
 
     companion object {
-        const val DEFAULT_SERVER_URL = "http://fn0.xx.kg:3100"
+        const val DEFAULT_SERVER_URL = ""
 
         // 顶层扩展属性，保证全局唯一的 DataStore 实例（DataStore 必须单例）
         private val Context.authDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -49,7 +49,7 @@ class TokenManager(private val context: Context) {
     /**
      * 当前服务器 URL（Flow 形式）。
      */
-    val serverUrlFlow: Flow<String?> = context.authDataStore.data.map { it[KEY_SERVER_URL] ?: DEFAULT_SERVER_URL }
+    val serverUrlFlow: Flow<String?> = context.authDataStore.data.map { it[KEY_SERVER_URL] }
 
     /**
      * 当前登录用户名（Flow 形式）。
@@ -74,7 +74,7 @@ class TokenManager(private val context: Context) {
      *
      * @return 服务器 URL 字符串，未配置时返回默认 URL
      */
-    suspend fun getServerUrl(): String? = context.authDataStore.data.first()[KEY_SERVER_URL] ?: DEFAULT_SERVER_URL
+    suspend fun getServerUrl(): String? = context.authDataStore.data.first()[KEY_SERVER_URL]
 
     /**
      * 读取用户显式保存过的服务器 URL（未配置时返回 null，不回退到默认地址）。

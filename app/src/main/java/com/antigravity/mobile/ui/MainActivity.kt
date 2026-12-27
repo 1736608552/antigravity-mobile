@@ -61,7 +61,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var rootContainer: FrameLayout
     private val tokenManager by lazy { TokenManager(applicationContext) }
     private var currentToken: String = ""
-    private var currentServerUrl: String = TokenManager.DEFAULT_SERVER_URL
+    private var currentServerUrl: String = ""
     private var showingConfigScreen: Boolean = false
     private var configCanCancel: Boolean = false
 
@@ -143,7 +143,7 @@ class MainActivity : ComponentActivity() {
             val savedUrl = tokenManager.getSavedServerUrl()?.trim().orEmpty()
             if (savedUrl.isEmpty()) {
                 showServerConfigScreen(
-                    initialUrl = TokenManager.DEFAULT_SERVER_URL,
+                    initialUrl = "",
                     allowCancel = false
                 )
             } else {
@@ -239,7 +239,7 @@ class MainActivity : ComponentActivity() {
 
         val urlInput = EditText(this).apply {
             setText(initialUrl)
-            hint = TokenManager.DEFAULT_SERVER_URL
+            hint = "https://your-domain.example.com"
             setHintTextColor(Color.parseColor("#6B7280"))
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
@@ -275,30 +275,11 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        val defaultButton = Button(this).apply {
-            text = "填入默认地址 (${TokenManager.DEFAULT_SERVER_URL})"
-            isAllCaps = false
-            setTextColor(Color.parseColor("#C7D2FE"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            background = roundedBg("#232730", 12, "#38404F")
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(44)
-            ).apply {
-                topMargin = dp(12)
-            }
-            setOnClickListener {
-                urlInput.setText(TokenManager.DEFAULT_SERVER_URL)
-                urlInput.setSelection(urlInput.text.length)
-            }
-        }
-
         container.addView(titleView)
         container.addView(subtitleView)
         container.addView(labelView)
         container.addView(urlInput)
         container.addView(connectButton)
-        container.addView(defaultButton)
 
         if (allowCancel) {
             val cancelButton = Button(this).apply {
@@ -321,7 +302,7 @@ class MainActivity : ComponentActivity() {
         }
 
         val tipView = TextView(this).apply {
-            text = "示例：http://192.168.1.196:3200 或 http://fn0.xx.kg:3100\n后续如需切换，可在连接异常页点击“修改服务器地址”。"
+            text = "示例：http://192.168.1.100:3200 或 https://your-domain.example.com\n后续如需切换，可在连接异常页点击“修改服务器地址”。"
             setTextColor(Color.parseColor("#6B7280"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             gravity = Gravity.CENTER
