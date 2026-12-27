@@ -11,8 +11,8 @@
     <string name="switch_server">Switch Server</string>
     <string name="no_servers">No servers configured yet.\nTap + to add one.</string>
     <string name="server_name_hint">Antigravity Server</string>
-    <string name="server_url_hint">http://fn0.xx.kg:3100</string>
-    <string name="server_url_help">默认地址: http://fn0.xx.kg:3100</string>
+    <string name="server_url_hint">http://192.168.1.100:3200</string>
+    <string name="server_url_help">请输入你的服务器地址（例如 http://192.168.1.100:3200）</string>
     <string name="trust_all_certs">Trust all certificates</string>
     <string name="trust_all_certs_help">Enable for local dev servers with self-signed SSL certificates</string>
     <string name="save">Save</string>

@@ -216,7 +216,7 @@ private fun LoginScreen(
             value = serverUrl,
             onValueChange = { serverUrl = it },
             label = { Text("服务器地址") },
-            placeholder = { Text("http://fn0.xx.kg:3100") },
+            placeholder = { Text("http://192.168.1.100:3200") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             modifier = Modifier.fillMaxWidth(),
@@ -252,7 +252,7 @@ private fun LoginScreen(
         Spacer(modifier = Modifier.height(24.dp))
 
         Text(
-            text = "默认服务地址: http://fn0.xx.kg:3100\n连接后即可在移动端管理 Antigravity",
+            text = "请输入你的 Antigravity WebUI 服务地址\n连接后即可在移动端管理 Antigravity",
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.outline,
             lineHeight = 18.sp

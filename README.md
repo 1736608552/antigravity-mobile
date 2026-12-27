@@ -1,6 +1,6 @@
 # Google Antigravity Mobile
 
-An Android client for [Google Antigravity WebUI]
+An Android client for Google Antigravity WebUI.
 
 Connect to your self-hosted Google Antigravity server directly from your Android device.
 
@@ -30,7 +30,8 @@ cd antigravity-mobile
 ```
 
 ### Configuration
-在登录页随时输入/切换其它 Antigravity 部署节点。
+
+首次打开应用时输入你的 Antigravity WebUI 服务地址（例如 `http://192.168.1.100:3200` 或你的域名），也可在连接异常页随时修改/切换节点。
 npm install -g @cloudcli-ai/cloudcli
 cloudcli
 ```
